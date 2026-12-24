@@ -82,8 +82,9 @@ jobs:
           lookup-only: true
 
   ios:
+    # Bypassed: build downloads the `ios` artifact from TuckExistsonGit/iDroidXR instead of waiting on xcode-27.
     needs: ios-kept
-    if: needs.ios-kept.outputs.hit != 'true'
+    if: false
     runs-on: xcode-27
     timeout-minutes: 30
     steps:
@@ -140,11 +141,9 @@ jobs:
           if-no-files-found: error
 
   build:
-    needs: [ios-kept, ios]
-    # ios skipped is the kept parts found; without this a skipped need skips this.
+    needs: [ios-kept]
     if: >-
       !cancelled() && needs.ios-kept.result == 'success'
-      && (needs.ios.result == 'success' || needs.ios.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     outputs:
@@ -254,11 +253,42 @@ jobs:
         with:
           path: build/ios
           key: ${{ needs.ios-kept.outputs.key }}
-      - uses: actions/download-artifact@v8
+      - name: Download ios artifact from TuckExistsonGit/iDroidXR
         if: steps.kept.outputs.cache-hit != 'true'
-        with:
-          name: ios
-          path: build/ios
+        env:
+          GH_TOKEN: ${{ secrets.IDROIDXR_READ_TOKEN || github.token }}
+          SOURCE_REPO: TuckExistsonGit/iDroidXR
+          IOS_TAR_URL: ${{ vars.IOS_TAR_URL }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/ios
+          if [ -n "$IOS_TAR_URL" ]; then
+            echo "Downloading ios.tar from $IOS_TAR_URL"
+            curl -fsSL -o build/ios/ios.tar "$IOS_TAR_URL"
+            ls -lh build/ios/ios.tar
+            exit 0
+          fi
+          ARTIFACT_JSON=$(curl -fsSL -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$SOURCE_REPO/actions/artifacts?name=ios&per_page=10")
+          ARTIFACT_ID=$(printf '%s' "$ARTIFACT_JSON" | jq -r '.artifacts | map(select(.expired == false and .name == "ios")) | sort_by(.created_at) | last | .id // empty')
+          if [ -z "$ARTIFACT_ID" ]; then
+            echo "::error::No non-expired 'ios' artifact found in $SOURCE_REPO. Upload ios.tar as a Release asset and set repo variable IOS_TAR_URL, or re-run the Mac job there."
+            exit 1
+          fi
+          echo "Downloading artifact id=$ARTIFACT_ID from $SOURCE_REPO"
+          HTTP_CODE=$(curl -sSL -w "%{http_code}" -o "$RUNNER_TEMP/ios.zip" \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$SOURCE_REPO/actions/artifacts/$ARTIFACT_ID/zip")
+          if [ "$HTTP_CODE" != "200" ]; then
+            echo "::error::Artifact zip download returned HTTP $HTTP_CODE. Cross-repo Actions artifact downloads require a PAT secret named IDROIDXR_READ_TOKEN (with actions:read / public_repo), or upload ios.tar to a public GitHub Release and set repo variable IOS_TAR_URL."
+            exit 1
+          fi
+          unzip -o "$RUNNER_TEMP/ios.zip" -d build/ios
+          rm -f "$RUNNER_TEMP/ios.zip"
+          test -f build/ios/ios.tar
+          ls -lh build/ios/ios.tar
       - uses: actions/cache/save@v6
         if: steps.kept.outputs.cache-hit != 'true'
         with:
