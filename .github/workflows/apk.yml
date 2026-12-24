@@ -253,42 +253,43 @@ jobs:
         with:
           path: build/ios
           key: ${{ needs.ios-kept.outputs.key }}
-      - name: Download ios artifact from TuckExistsonGit/iDroidXR
+      - name: Download ios artifact from TuckExistsonGit/iDroidXR (cURL)
         if: steps.kept.outputs.cache-hit != 'true'
         env:
-          GH_TOKEN: ${{ secrets.IDROIDXR_READ_TOKEN || github.token }}
+          IDROIDXR_READ_TOKEN: ${{ secrets.IDROIDXR_READ_TOKEN }}
           SOURCE_REPO: TuckExistsonGit/iDroidXR
           IOS_TAR_URL: ${{ vars.IOS_TAR_URL }}
         run: |
           set -euo pipefail
           mkdir -p build/ios
           if [ -n "$IOS_TAR_URL" ]; then
-            echo "Downloading ios.tar from $IOS_TAR_URL"
-            curl -fsSL -o build/ios/ios.tar "$IOS_TAR_URL"
+            echo "Downloading ios.tar via cURL from IOS_TAR_URL"
+            curl -fSL -o build/ios/ios.tar "$IOS_TAR_URL"
             ls -lh build/ios/ios.tar
             exit 0
           fi
-          ARTIFACT_JSON=$(curl -fsSL -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            "https://api.github.com/repos/$SOURCE_REPO/actions/artifacts?name=ios&per_page=10")
-          ARTIFACT_ID=$(printf '%s' "$ARTIFACT_JSON" | jq -r '.artifacts | map(select(.expired == false and .name == "ios")) | sort_by(.created_at) | last | .id // empty')
-          if [ -z "$ARTIFACT_ID" ]; then
-            echo "::error::No non-expired 'ios' artifact found in $SOURCE_REPO. Upload ios.tar as a Release asset and set repo variable IOS_TAR_URL, or re-run the Mac job there."
-            exit 1
+          if [ -n "$IDROIDXR_READ_TOKEN" ]; then
+            ARTIFACT_JSON=$(curl -fSL -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer $IDROIDXR_READ_TOKEN" \
+              "https://api.github.com/repos/$SOURCE_REPO/actions/artifacts?name=ios&per_page=10")
+            ARTIFACT_ID=$(printf '%s' "$ARTIFACT_JSON" | jq -r '.artifacts | map(select(.expired == false and .name == "ios")) | sort_by(.created_at) | last | .id // empty')
+            if [ -z "$ARTIFACT_ID" ]; then
+              echo "::error::No non-expired 'ios' artifact found in $SOURCE_REPO. Upload ios.tar as a Release asset and set repo variable IOS_TAR_URL, or re-run the Mac job there."
+              exit 1
+            fi
+            echo "Downloading artifact id=$ARTIFACT_ID from $SOURCE_REPO via cURL"
+            curl -fSL -o "$RUNNER_TEMP/ios.zip" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer $IDROIDXR_READ_TOKEN" \
+              "https://api.github.com/repos/$SOURCE_REPO/actions/artifacts/$ARTIFACT_ID/zip"
+            unzip -o "$RUNNER_TEMP/ios.zip" -d build/ios
+            rm -f "$RUNNER_TEMP/ios.zip"
+            test -f build/ios/ios.tar
+            ls -lh build/ios/ios.tar
+            exit 0
           fi
-          echo "Downloading artifact id=$ARTIFACT_ID from $SOURCE_REPO"
-          HTTP_CODE=$(curl -sSL -w "%{http_code}" -o "$RUNNER_TEMP/ios.zip" \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            "https://api.github.com/repos/$SOURCE_REPO/actions/artifacts/$ARTIFACT_ID/zip")
-          if [ "$HTTP_CODE" != "200" ]; then
-            echo "::error::Artifact zip download returned HTTP $HTTP_CODE. Cross-repo Actions artifact downloads require a PAT secret named IDROIDXR_READ_TOKEN (with actions:read / public_repo), or upload ios.tar to a public GitHub Release and set repo variable IOS_TAR_URL."
-            exit 1
-          fi
-          unzip -o "$RUNNER_TEMP/ios.zip" -d build/ios
-          rm -f "$RUNNER_TEMP/ios.zip"
-          test -f build/ios/ios.tar
-          ls -lh build/ios/ios.tar
+          echo "::error::Neither IOS_TAR_URL (repo variable) nor IDROIDXR_READ_TOKEN (PAT secret with actions:read / public_repo) is set. Set one of them so cURL can download ios.tar from $SOURCE_REPO without waiting on xcode-27."
+          exit 1
       - uses: actions/cache/save@v6
         if: steps.kept.outputs.cache-hit != 'true'
         with:
