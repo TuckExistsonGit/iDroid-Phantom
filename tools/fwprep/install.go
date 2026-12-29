@@ -55,13 +55,21 @@ type firmwareSet struct {
 }
 
 const (
-	phoneDevice = "iPhone14,7"
-	macDevice   = "MacBookAir10,1"
-	tvDevice    = "AppleTV14,1"
+	phoneDevice  = "iPhone14,7"
+	macDevice    = "MacBookAir10,1"
+	tvDevice     = "AppleTV14,1"
+	visionDevice = "RealityDevice14,1"
+	visionBuild  = "24N124"
 )
 
 // The firmwares install knows, by device. Device.java lists the same IPSW members.
 var firmwares = map[string]firmwareSet{
+	// N301AP, visionOS 27.2.1. The customer install (not the recovery
+	// identity) has one System image and no separate OS or App cryptex.
+	visionDevice: {
+		ipswSize: 13021336589, systemImage: "141-17569-169.dmg.aea", systemSize: 12348030976,
+		deviceTree: "DeviceTree.n301ap.im4p", deviceTreeSize: 47079,
+	},
 	phoneDevice: {ipswSize, systemImage, systemSize, cryptexImage, cryptexSize, appCryptexImage, appCryptexSize, deviceTree, deviceTreeSize, "", 0},
 	"Watch7,1":  {5578255034, "141-08453-168.dmg.aea", 5033164800, "", 0, "", 0, "DeviceTree.n207sap.im4p", 39613, "", 0},
 	// MacBook Air (M1): macOS 27.2.1 (26B131).
@@ -170,6 +178,21 @@ func openLocal(source *os.File, fw firmwareSet, img func(string) string, treePat
 	}, nil
 }
 
+// mkdirInRoot makes dir, a path under root, and refuses one that the links of the volume
+// already unpacked there lead out of it.
+func mkdirInRoot(root, dir string) error {
+	rel, err := filepath.Rel(root, dir)
+	if err != nil {
+		return err
+	}
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	return r.MkdirAll(rel, 0o755)
+}
+
 // install makes a root ikernel boots out of the downloaded members, in `root`, which must
 // not exist yet or be what an interrupted install left (it is started over).
 func install(args []string) error {
@@ -182,7 +205,7 @@ func install(args []string) error {
 	keep := fl.Bool("keep", false, "keep the images afterwards")
 	device := fl.String("device", phoneDevice, "the device the firmware is for")
 	fl.Parse(args)
-	if *firmware == "" || *root == "" || *ikernel == "" {
+	if *firmware == "" || *root == "" || *ikernel == "" || fl.NArg() != 0 {
 		usage()
 	}
 	fw, ok := firmwares[*device]
@@ -278,7 +301,9 @@ func install(args []string) error {
 			cryptexRoot = filepath.Join(*root, "System/Volumes/Preboot/Cryptexes/OS")
 			cryptexCache = macCacheDir
 		}
-		err = extract(im, "", cryptexRoot, installOptions(cryptexRoot, false, cryptexCache), progressBytes)
+		if err = mkdirInRoot(*root, cryptexRoot); err == nil {
+			err = extract(im, "", cryptexRoot, installOptions(cryptexRoot, false, cryptexCache), progressBytes)
+		}
 		im.Close()
 		if err != nil {
 			return fmt.Errorf("OS cryptex: %w", err)
@@ -286,7 +311,7 @@ func install(args []string) error {
 		cacheDir = filepath.Join(cryptexRoot, cryptexCache)
 		if *device == macDevice {
 			linkDir := filepath.Join(*root, "System/Cryptexes")
-			if err := os.MkdirAll(linkDir, 0o755); err != nil {
+			if err := mkdirInRoot(*root, linkDir); err != nil {
 				return err
 			}
 			link := filepath.Join(linkDir, "OS")
@@ -311,27 +336,34 @@ func install(args []string) error {
 			// No progress of its own: it is in the cryptex step, whose count the OS cryptex
 			// has just brought to its end, and a second count from zero would take the
 			// app's bar back. The image is small beside it.
-			err = extract(im, "", appCryptexRoot, extractOptions{}, nil)
+			if err = mkdirInRoot(*root, appCryptexRoot); err == nil {
+				err = extract(im, "", appCryptexRoot, extractOptions{}, nil)
+			}
 			im.Close()
 			if err != nil {
 				return fmt.Errorf("App cryptex: %w", err)
 			}
 			if *device == macDevice {
-				linkDir := filepath.Join(*root, "System/Cryptexes")
-				if err := os.MkdirAll(linkDir, 0o755); err != nil {
+				if err := ensureMacApplicationsLinks(*root); err != nil {
 					return err
-				}
-				link := filepath.Join(linkDir, "App")
-				if _, lerr := os.Lstat(link); os.IsNotExist(lerr) {
-					if err := os.Symlink("../Volumes/Preboot/Cryptexes/App", link); err != nil {
-						return err
-					}
 				}
 			}
 		}
 	}
 
 	step("cache")
+	if *device == visionDevice {
+		if err := checkVisionRoot(*root); err != nil {
+			return err
+		}
+		dt, _, err := readDeviceTree(treePath)
+		if err != nil {
+			return fmt.Errorf("visionOS device tree: %w", err)
+		}
+		if m, _ := dt.prop("model"); cstr(m) != visionDevice {
+			return fmt.Errorf("visionOS: unexpected device tree model %q", cstr(m))
+		}
+	}
 	if err := patchCache(cacheDir); err != nil {
 		return fmt.Errorf("shared cache: %w", err)
 	}
@@ -360,6 +392,12 @@ func install(args []string) error {
 		if err := os.WriteFile(filepath.Join(*root, f), nil, 0o644); err != nil {
 			return err
 		}
+	}
+	// From here on the app takes the root as it is, and the images go, below or by the app: a
+	// phone that restarts on its own soon after must not have a root of empty files and
+	// nothing to make it from again.
+	if err := syncRoot(*root); err != nil {
+		return err
 	}
 	if !*keep && !*local {
 		for _, name := range []string{fw.systemImage, fw.cryptexImage, fw.appCryptexImage, fw.ota} {

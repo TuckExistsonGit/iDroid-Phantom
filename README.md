@@ -52,6 +52,7 @@ Apple's other systems are built on the same kernel, so iDroid runs them too: see
 | **watchOS 27.2** | Apple Watch Series 9 | Experimental | 5 GB | 24 GB |
 | **tvOS 27.3** ([guide](docs/tvos.md)) | Apple TV 4K | Experimental | 5 GB | 26 GB |
 | **HomeView Software 27.3** ([guide](docs/homeview.md)) | Apple HomeView | Experimental | 7.4 GB | 29 GB |
+| **visionOS 27.2.1** ([guide](docs/visionos.md)) | Apple Vision Pro | Experimental, single display | 12.3 GB | 45 GB |
 
 Choose one on the welcome screen, and add others later in **Settings → Device**. The app
 downloads and prepares each of them on the phone. They are installed side by side, each with
@@ -167,6 +168,15 @@ For the iPhone system pointer, enable **Settings → Accessibility → Touch →
 in iOS. **Pointer Style** controls automatic hiding. **Always Show Menu** controls the
 floating menu button.
 
+### Stylus
+
+An Android stylus such as the S Pen is an Apple Pencil on the iPad, with pressure, tilt,
+hovering and the eraser. A click of the pen's button is the Pencil's double-tap (in Notes,
+for example, it switches to the eraser and back). The iPhone and the Mac take no Apple Pencil,
+so there the pen is a mouse: hovering moves the pointer, the tip taps (the Mac's left
+button), and a click of the pen's button, or the tip with the button held, is a right click. The iPhone shows its
+pointer only with AssistiveTouch on, as for a mouse.
+
 ### Game controllers
 
 Connect up to four controllers to Android before boot or while iOS is running.
@@ -242,8 +252,8 @@ Want to build iDroid from source, inspect how it works, or contribute?
 ## Legal
 
 iDroid is an independent project, not affiliated with or endorsed by Apple or Google.
-iOS, iPhone, iPad, iPadOS, Mac, macOS, Apple Watch, watchOS, Apple TV and tvOS are trademarks
-of Apple Inc.; Android is a trademark of Google LLC.
+iOS, iPhone, iPad, iPadOS, Mac, macOS, Apple Watch, watchOS, Apple TV, tvOS,
+Apple Vision Pro and visionOS are trademarks of Apple Inc. Android is a trademark of Google LLC.
 
 This repository contains no firmware and no code of Apple's. `kernel/gen/` holds names of
 system calls and MIG routines taken from the tables in Apple's open-source XNU;
