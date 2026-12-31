@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TuckExistsonGit <TuckExistsonGit@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 17:00:00 -0600
+Subject: [PATCH] Android: skip queried AHB usage and MUTABLE_FORMAT on Samsung drivers
+
+Experimental test for Samsung Exynos 2400 / Xclipse 940 (Galaxy S25 FE,
+Android 17): disable driver-queried AHardwareBuffer compression usage
+flags and VK_IMAGE_CREATE_MUTABLE_FORMAT sRGB views on Samsung's
+proprietary Vulkan driver in RtAhbSwapchain, leaving srgb_drawable_view()
+and all other drivers intact.
+
+Upstream-Status: Experimental
+---
+ crates/reims-vgpu-vulkan/src/rt_platform/ahb_swapchain.rs | 11 +++++++++--
+ 1 file changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/ahb_swapchain.rs b/crates/reims-vgpu-vulkan/src/rt_platform/ahb_swapchain.rs
+index 4e9265b7148bc34802229d4034530196684e5f4a..4e9265b7148bc34802229d4034530196684e5f4a 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/ahb_swapchain.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/ahb_swapchain.rs
+@@ -398,7 +398,15 @@ impl RtAhbSwapchain {
+                 || srgb_opt.contains(vk::FormatFeatureFlags::TRANSFER_DST))
+             && (!img_usage.contains(vk::ImageUsageFlags::SAMPLED)
+                 || srgb_opt.contains(vk::FormatFeatureFlags::SAMPLED_IMAGE));
+-        let mut srgb_mutable = srgb_mutable_ok;
++        // Experimental: Samsung proprietary Vulkan driver (Galaxy S25 FE / Exynos 2400 /
++        // Xclipse 940, Android 17). Skip driver-queried AHB compression usage flags and
++        // MUTABLE_FORMAT sRGB drawable views on Samsung drivers while keeping other vendors intact.
++        let mut driver_props = vk::PhysicalDeviceDriverProperties::default();
++        let mut props2 = vk::PhysicalDeviceProperties2::default().push_next(&mut driver_props);
++        // SAFETY: live instance and physical device.
++        unsafe { instance.get_physical_device_properties2(physical, &mut props2) };
++        let is_samsung = driver_props.driver_id == vk::DriverId::SAMSUNG_PROPRIETARY;
++        let mut srgb_mutable = srgb_mutable_ok && !is_samsung;
+ 
+         // Query the Vulkan driver's required/preferred AHardwareBuffer usage flags (e.g. UBWC /
+         // AFBC compression flags) via standard VkAndroidHardwareBufferUsageANDROID, unless the
+@@ -438,7 +446,7 @@ impl RtAhbSwapchain {
+         if srgb_mutable && queried_mutable.is_none() && queried_plain.is_some() {
+             srgb_mutable = false;
+         }
+-        let extra_usage = if cpu_access {
++        let extra_usage = if cpu_access || is_samsung {
+             0
+         } else {
+             queried_mutable.or(queried_plain).unwrap_or(0)
