@@ -82,9 +82,100 @@ jobs:
     if: needs.ios-kept.outputs.hit != 'true'
     runs-on: xcode-27
     timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read
     steps:
+      - name: Wait up to 20m for prebuilt ios-artifact.yml artifact
+        id: wait-prebuilt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_NAME: ios-prebuilt-${{ github.sha }}
+          HEAD_SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          DEADLINE=$(( $(date +%s) + 1200 ))
+          RUN_ID=""
+          HIT="false"
+          while true; do
+            RESP=$(curl -fsSL               -H "Authorization: Bearer $GH_TOKEN"               -H "Accept: application/vnd.github+json"               "https://api.github.com/repos/${REPO}/actions/workflows/ios-artifact.yml/runs?head_sha=${HEAD_SHA}&per_page=10"               || echo '{"workflow_runs":[]}')
+            STATE=$(python3 - "$RESP" "$ARTIFACT_NAME" << 'PY'
+          import json, sys
+          data = json.loads(sys.argv[1])
+          runs = data.get("workflow_runs") or []
+          if not runs:
+              print("waiting")
+              sys.exit(0)
+          runs.sort(key=lambda r: r.get("created_at", ""), reverse=True)
+          r = runs[0]
+          st = r.get("status", "")
+          conc = r.get("conclusion", "") or ""
+          rid = r.get("id", "")
+          if st == "completed":
+              if conc == "success":
+                  print(f"success {rid}")
+              else:
+                  print(f"failed {rid} {conc}")
+          else:
+              print(f"running {rid} {st}")
+          PY
+            )
+            echo "ios-artifact poll: $STATE"
+            case "$STATE" in
+              success\ *)
+                CAND_ID=$(echo "$STATE" | awk '{print $2}')
+                HAS_ART=$(curl -fsSL                   -H "Authorization: Bearer $GH_TOKEN"                   -H "Accept: application/vnd.github+json"                   "https://api.github.com/repos/${REPO}/actions/runs/${CAND_ID}/artifacts"                   | python3 -c "import json,sys; name=sys.argv[1]; arts=json.load(sys.stdin).get('artifacts',[]); print('yes' if any(a.get('name')==name and not a.get('expired') for a in arts) else 'no')" "$ARTIFACT_NAME" || echo "no")
+                if [ "$HAS_ART" = "yes" ]; then
+                  RUN_ID="$CAND_ID"
+                  HIT="true"
+                  break
+                else
+                  echo "ios-artifact run $CAND_ID succeeded but artifact $ARTIFACT_NAME not found; falling back to local build."
+                  break
+                fi
+                ;;
+              failed\ *)
+                echo "ios-artifact run ended early ($STATE); falling back to local build immediately."
+                break
+                ;;
+            esac
+            if [ "$(date +%s)" -ge "$DEADLINE" ]; then
+              echo "Timed out after 20 minutes waiting for ios-artifact.yml; falling back to local build."
+              break
+            fi
+            sleep 20
+          done
+          echo "hit=$HIT" >> "$GITHUB_OUTPUT"
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Download prebuilt ios artifact
+        id: download-prebuilt
+        if: steps.wait-prebuilt.outputs.hit == 'true'
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: ios-prebuilt-${{ github.sha }}
+          path: build/ios
+          run-id: ${{ steps.wait-prebuilt.outputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Verify prebuilt ios.tar
+        id: prebuilt
+        run: |
+          if [ "${{ steps.wait-prebuilt.outputs.hit }}" = "true" ] && [ "${{ steps.download-prebuilt.outcome }}" = "success" ] && [ -s build/ios/ios.tar ]; then
+            echo "Using prebuilt ios.tar from ios-artifact.yml run ${{ steps.wait-prebuilt.outputs.run_id }}"
+            ls -l build/ios
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Prebuilt ios.tar unavailable; building locally."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/checkout@v7
+        if: steps.prebuilt.outputs.ready != 'true'
       - name: Xcode
+        if: steps.prebuilt.outputs.ready != 'true'
         run: |
           DEVELOPER_DIR="/Applications/Xcode_${XCODE_VERSION}.app/Contents/Developer"
           echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
@@ -94,6 +185,7 @@ jobs:
       # themselves as well, so that a change to guest/ does not build them again.
       - uses: actions/cache@v6
         id: bundle
+        if: steps.prebuilt.outputs.ready != 'true'
         with:
           path: |
             build/gpu/bundle/reims-graphics.bundle
@@ -102,6 +194,7 @@ jobs:
           key: bundle-xcode-${{ env.XCODE_VERSION }}-${{ hashFiles('gpu/sources.lock', 'gpu/patches/reims-vgpu/**', 'gpu/bundle/**', 'gpu/env.sh', 'scripts/build-gpu.sh') }}
 
       - name: Guest hooks, unified daemon, camera provider, mirroring encoder, speaker driver, and helpers
+        if: steps.prebuilt.outputs.ready != 'true'
         run: |
           scripts/build-camera.sh
           scripts/build-airplay.sh
@@ -113,15 +206,17 @@ jobs:
           scripts/build-hooks.sh
           scripts/build-daemon.sh
       - name: CarPlay display encoder tests
+        if: steps.prebuilt.outputs.ready != 'true'
         run: scripts/test-ftvc.sh
       - name: Metal bundles
-        if: steps.bundle.outputs.cache-hit != 'true'
+        if: steps.prebuilt.outputs.ready != 'true' && steps.bundle.outputs.cache-hit != 'true'
         run: |
           scripts/gpu-sources.sh reims-vgpu
           JOBS=$(sysctl -n hw.ncpu) scripts/build-gpu.sh bundle
 
       # One archive, which keeps the files' modes as they are: an artifact's files lose them.
       - name: Pack
+        if: steps.prebuilt.outputs.ready != 'true'
         run: |
           mkdir -p build/ios
           tar -cf build/ios/ios.tar -C build camera guest-airplay guest-audio guest-audio-mac guest-gamepad guest-installer guest-dns \
