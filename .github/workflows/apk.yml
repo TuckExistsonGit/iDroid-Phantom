@@ -77,14 +77,16 @@ jobs:
           key: ${{ steps.key.outputs.key }}
           lookup-only: true
 
-  ios:
+  ios-prebuilt:
     needs: ios-kept
     if: needs.ios-kept.outputs.hit != 'true'
-    runs-on: xcode-27
-    timeout-minutes: 120
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: read
       actions: read
+    outputs:
+      ready: ${{ steps.prebuilt.outputs.ready }}
     steps:
       - name: Wait up to 20m for prebuilt ios-artifact.yml artifact
         id: wait-prebuilt
@@ -99,7 +101,11 @@ jobs:
           RUN_ID=""
           HIT="false"
           while true; do
-            RESP=$(curl -fsSL               -H "Authorization: Bearer $GH_TOKEN"               -H "Accept: application/vnd.github+json"               "https://api.github.com/repos/${REPO}/actions/workflows/ios-artifact.yml/runs?head_sha=${HEAD_SHA}&per_page=10"               || echo '{"workflow_runs":[]}')
+            RESP=$(curl -fsSL \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${REPO}/actions/workflows/ios-artifact.yml/runs?head_sha=${HEAD_SHA}&per_page=10" \
+              || echo '{"workflow_runs":[]}')
             STATE=$(python3 - "$RESP" "$ARTIFACT_NAME" << 'PY'
           import json, sys
           data = json.loads(sys.argv[1])
@@ -125,23 +131,27 @@ jobs:
             case "$STATE" in
               success\ *)
                 CAND_ID=$(echo "$STATE" | awk '{print $2}')
-                HAS_ART=$(curl -fsSL                   -H "Authorization: Bearer $GH_TOKEN"                   -H "Accept: application/vnd.github+json"                   "https://api.github.com/repos/${REPO}/actions/runs/${CAND_ID}/artifacts"                   | python3 -c "import json,sys; name=sys.argv[1]; arts=json.load(sys.stdin).get('artifacts',[]); print('yes' if any(a.get('name')==name and not a.get('expired') for a in arts) else 'no')" "$ARTIFACT_NAME" || echo "no")
+                HAS_ART=$(curl -fsSL \
+                  -H "Authorization: Bearer $GH_TOKEN" \
+                  -H "Accept: application/vnd.github+json" \
+                  "https://api.github.com/repos/${REPO}/actions/runs/${CAND_ID}/artifacts" \
+                  | python3 -c "import json,sys; name=sys.argv[1]; arts=json.load(sys.stdin).get('artifacts',[]); print('yes' if any(a.get('name')==name and not a.get('expired') for a in arts) else 'no')" "$ARTIFACT_NAME" || echo "no")
                 if [ "$HAS_ART" = "yes" ]; then
                   RUN_ID="$CAND_ID"
                   HIT="true"
                   break
                 else
-                  echo "ios-artifact run $CAND_ID succeeded but artifact $ARTIFACT_NAME not found; falling back to local build."
+                  echo "ios-artifact run $CAND_ID succeeded but artifact $ARTIFACT_NAME not found; falling back to xcode-27 build."
                   break
                 fi
                 ;;
               failed\ *)
-                echo "ios-artifact run ended early ($STATE); falling back to local build immediately."
+                echo "ios-artifact run ended early ($STATE); falling back to xcode-27 build immediately."
                 break
                 ;;
             esac
             if [ "$(date +%s)" -ge "$DEADLINE" ]; then
-              echo "Timed out after 20 minutes waiting for ios-artifact.yml; falling back to local build."
+              echo "Timed out after 20 minutes waiting for ios-artifact.yml; falling back to xcode-27 build."
               break
             fi
             sleep 20
@@ -168,14 +178,28 @@ jobs:
             ls -l build/ios
             echo "ready=true" >> "$GITHUB_OUTPUT"
           else
-            echo "Prebuilt ios.tar unavailable; building locally."
+            echo "Prebuilt ios.tar unavailable; falling back to xcode-27 ios job."
             echo "ready=false" >> "$GITHUB_OUTPUT"
           fi
 
+      - uses: actions/upload-artifact@v7
+        if: steps.prebuilt.outputs.ready == 'true'
+        with:
+          name: ios
+          path: build/ios/
+          retention-days: 1
+          if-no-files-found: error
+
+  ios:
+    needs: [ios-kept, ios-prebuilt]
+    if: >-
+      !cancelled() && needs.ios-kept.outputs.hit != 'true'
+      && needs.ios-prebuilt.outputs.ready != 'true'
+    runs-on: xcode-27
+    timeout-minutes: 120
+    steps:
       - uses: actions/checkout@v7
-        if: steps.prebuilt.outputs.ready != 'true'
       - name: Xcode
-        if: steps.prebuilt.outputs.ready != 'true'
         run: |
           DEVELOPER_DIR="/Applications/Xcode_${XCODE_VERSION}.app/Contents/Developer"
           echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
@@ -185,7 +209,6 @@ jobs:
       # themselves as well, so that a change to guest/ does not build them again.
       - uses: actions/cache@v6
         id: bundle
-        if: steps.prebuilt.outputs.ready != 'true'
         with:
           path: |
             build/gpu/bundle/reims-graphics.bundle
@@ -194,7 +217,6 @@ jobs:
           key: bundle-xcode-${{ env.XCODE_VERSION }}-${{ hashFiles('gpu/sources.lock', 'gpu/patches/reims-vgpu/**', 'gpu/bundle/**', 'gpu/env.sh', 'scripts/build-gpu.sh') }}
 
       - name: Guest hooks, unified daemon, camera provider, mirroring encoder, speaker driver, and helpers
-        if: steps.prebuilt.outputs.ready != 'true'
         run: |
           scripts/build-camera.sh
           scripts/build-airplay.sh
@@ -206,17 +228,15 @@ jobs:
           scripts/build-hooks.sh
           scripts/build-daemon.sh
       - name: CarPlay display encoder tests
-        if: steps.prebuilt.outputs.ready != 'true'
         run: scripts/test-ftvc.sh
       - name: Metal bundles
-        if: steps.prebuilt.outputs.ready != 'true' && steps.bundle.outputs.cache-hit != 'true'
+        if: steps.bundle.outputs.cache-hit != 'true'
         run: |
           scripts/gpu-sources.sh reims-vgpu
           JOBS=$(sysctl -n hw.ncpu) scripts/build-gpu.sh bundle
 
       # One archive, which keeps the files' modes as they are: an artifact's files lose them.
       - name: Pack
-        if: steps.prebuilt.outputs.ready != 'true'
         run: |
           mkdir -p build/ios
           tar -cf build/ios/ios.tar -C build camera guest-airplay guest-audio guest-audio-mac guest-gamepad guest-installer guest-dns \
@@ -232,10 +252,11 @@ jobs:
           if-no-files-found: error
 
   build:
-    needs: [ios-kept, ios]
-    # ios skipped is the kept parts found; without this a skipped need skips this.
+    needs: [ios-kept, ios-prebuilt, ios]
+    # ios skipped means kept or prebuilt parts were found; without this a skipped need skips this.
     if: >-
       !cancelled() && needs.ios-kept.result == 'success'
+      && (needs.ios-prebuilt.result == 'success' || needs.ios-prebuilt.result == 'skipped')
       && (needs.ios.result == 'success' || needs.ios.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 120
