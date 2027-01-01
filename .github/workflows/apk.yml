@@ -81,7 +81,7 @@ jobs:
     needs: ios-kept
     if: needs.ios-kept.outputs.hit != 'true'
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
       - name: Xcode
